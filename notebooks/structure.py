@@ -11,6 +11,8 @@
 #    density curve shows how much of each sensor's short-term behaviour the others explain as sensors are added.
 # 4. **Events**: coincident deviations across sensors, such as a closet door opening, a humidity surge spreading
 #    through the basement, and the house being occupied.
+# 5. **Which house**: pooling both sites with the labels hidden, the same correlations sort every indoor sensor into
+#    the right house.
 #
 # Temperatures here are in °C (the stored unit), since this is analysis rather than display.
 
@@ -32,8 +34,8 @@ STALE = pd.Timedelta("30min")  # ch sensors report at least every ~16 min, so a 
 con, roots = dd.connect()
 
 # %%
-df = dd.load_readings(con, roots)
-df = df[(df["site"] == SITE) & (df["ts"] >= pd.Timestamp(START, tz="UTC"))]
+everything = dd.load_readings(con, roots)  # both sites, for section 5
+df = everything[(everything["site"] == SITE) & (everything["ts"] >= pd.Timestamp(START, tz="UTC"))]
 desc = df.groupby("name")["description"].max()
 label = {n: (d or n[-6:]) for n, d in desc.items()}  # short labels for plots
 pd.set_option("display.max_colwidth", None)
@@ -341,6 +343,95 @@ fig.update_layout(title="Unexplained multi-sensor activity, against indoor tempe
 fig.show()
 
 # %% [markdown]
+# ## 5. Which house is each sensor in?
+#
+# The simplest structure to expect is that the sensors sit in two different houses. Here the sensors from both sites
+# are pooled and the site is hidden: each sensor is one column, named only by its index. They are clustered into two
+# groups on the peak lagged correlation (±60 min) of their 3-hour high-passed temperature, and only then compared with
+# the true site.
+#
+# The window is Nov 13 to Nov 30, when both sites were reporting (sr was offline Dec 1 to 6). The outdoor sensors are
+# left out because they are not in either house; they are compared with each other separately below.
+
+# %%
+W0, W1 = pd.Timestamp("2026-11-13", tz="UTC"), pd.Timestamp("2026-11-30", tz="UTC")
+both = everything.dropna(subset=["temperature"])
+both = both[(both["ts"] >= W0) & (both["ts"] < W1)]
+wide = both.pivot_table(index="ts", columns="name", values="temperature", aggfunc="last")
+idx5 = pd.date_range(W0, W1, freq="5min", inclusive="left")
+P = wide.reindex(wide.index.union(idx5)).ffill().reindex(idx5)
+P = P.loc[:, P.notna().mean() > 0.97]  # present for nearly the whole window
+pdesc = both.groupby("name")["description"].max().fillna("")
+true_site = both.groupby("name")["site"].first()
+outdoor = [c for c in P.columns if "outside" in pdesc[c].lower()]
+pooled = P.drop(columns=outdoor)
+
+
+def peak_lagged_corr(S, max_lag=12):
+    """Peak correlation over lags of ±max_lag steps, for every pair of columns."""
+    Z = ((S - S.mean()) / S.std()).fillna(0).values
+    n = Z.shape[1]
+    R = np.eye(n)
+    for i in range(n):
+        for j in range(i + 1, n):
+            R[i, j] = R[j, i] = max(
+                np.corrcoef(Z[max(0, -k):len(Z) - max(0, k), i], Z[max(0, k):len(Z) - max(0, -k), j])[0, 1]
+                for k in range(-max_lag, max_lag + 1))
+    return R
+
+
+def two_clusters(S):
+    """Average-linkage agglomerative clustering on 1 - correlation, stopped at two clusters (numbered 1 and 2)."""
+    R = peak_lagged_corr(S)
+    D = 1 - R
+    clusters = [[i] for i in range(len(R))]
+    while len(clusters) > 2:
+        _, a, b = min((D[np.ix_(p, q)].mean(), a, b) for a, p in enumerate(clusters)
+                      for b, q in enumerate(clusters) if a < b)
+        clusters[a] += clusters.pop(b)
+    groups = np.zeros(len(R), dtype=int)
+    for k, members in enumerate(sorted(clusters, key=len, reverse=True), 1):
+        groups[members] = k
+    return R, groups
+
+
+results = {}
+for kind, S in {"raw": pooled,
+                "fast (3 h high-pass)": pooled - pooled.rolling(36, center=True, min_periods=24).mean()}.items():
+    R, groups = two_clusters(S.dropna(how="all"))
+    results[kind] = R
+    print(kind)
+    print(pd.crosstab(pd.Series(groups, index=S.columns, name="cluster"), true_site[S.columns].rename("true site")), "\n")
+
+# %% [markdown]
+# On the fast signal the two clusters are exactly the two houses. On the raw temperature they are not: raw
+# temperature in both houses mostly follows the same weather and the time of day, so several sr sensors land with
+# ch. The houses separate on what is specific to each, its own heating system's cycles.
+#
+# The heatmap orders the sensors by their true site to show the block structure: strong within each house, near zero
+# between them.
+
+# %%
+R = results["fast (3 h high-pass)"]
+order = sorted(range(len(pooled.columns)), key=lambda i: (true_site[pooled.columns[i]], pooled.columns[i]))
+names = [f"{true_site[pooled.columns[i]]}: {pdesc[pooled.columns[i]][:30] or pooled.columns[i][-6:]}" for i in order]
+s_arr = true_site[pooled.columns].to_numpy()
+same = (s_arr[:, None] == s_arr[None, :]) & ~np.eye(len(s_arr), dtype=bool)
+print(f"mean peak correlation: same house {R[same].mean():.2f}, different houses {R[s_arr[:, None] != s_arr[None, :]].mean():.2f}")
+px.imshow(R[np.ix_(order, order)], x=names, y=names, zmin=0, zmax=1, color_continuous_scale="Viridis",
+          title="Peak lagged correlation of fast temperature, both houses (ordered by true site)").update_layout(height=900).show()
+
+# %% [markdown]
+# The two outdoor sensors, one per house, track each other (they share the weather) with the best match at about zero
+# lag. So the two sites' timestamps agree to within the 5-minute grid.
+
+# %%
+if len(outdoor) == 2:
+    a, b = P[outdoor[0]], P[outdoor[1]]
+    lagcorr = pd.Series({5 * k: a.corr(b.shift(k)) for k in range(-24, 25, 3)}, name="r")
+    print(f"{pdesc[outdoor[0]]} vs {pdesc[outdoor[1]]}: best r={lagcorr.max():.2f} at {lagcorr.idxmax():+d} min")
+
+# %% [markdown]
 # ## What this shows, and what it doesn't
 #
 # - **Heating structure is strong and needs no labels.** Heating cycles are visible across the house, and their
@@ -350,6 +441,8 @@ fig.show()
 # - **Density matters in the way the project hypothesises**: one random sensor explains almost none of another's
 #   short-term behaviour, and the curve keeps rising with every sensor added. Sensors in zones of their own stay
 #   unexplained, which is an argument for placing sensors where the existing ones aren't.
+# - **The two houses separate cleanly**: with the site hidden, the fast temperature signal puts every indoor sensor
+#   in the right house. Raw temperature does not, because both houses follow the same weather.
 # - **Events are visible**: closet openings, humidity surges and occupancy stand out as coincident deviations.
 #
 # Limits: report-on-change at 0.1 °C / ~0.2 % RH steps with up to ~16 min between reports means short, small
