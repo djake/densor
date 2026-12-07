@@ -1,0 +1,20 @@
+# The notebooks' environment. `./start` (or `uv run ...`) keeps notebooks/.venv exactly in step with uv.lock;
+# add or remove a dependency with `uv add NAME` / `uv remove NAME`, which update both files.
+[project]
+name = "densor-notebooks"
+version = "0"
+requires-python = ">=3.11"
+dependencies = [
+    "boto3",
+    "duckdb",
+    "jupyterlab",
+    "jupytext",
+    "nbformat",
+    "pandas",
+    "plotly",
+    "pyarrow",
+    "python-dotenv",
+]
+
+[tool.uv]
+package = false

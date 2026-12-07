@@ -1,0 +1,12 @@
+#!/bin/sh
+# Start JupyterLab on the notebooks. Each run brings notebooks/.venv exactly in line with uv.lock (installing
+# or removing packages as needed) and refreshes the gitignored .ipynb files from the committed .py notebooks.
+# Extra arguments go to `jupyter lab`, e.g. ./start explore.ipynb
+set -e
+# Use this environment's kernel even if a "python3" kernel is registered for another Python in your user folder.
+export JUPYTER_PREFER_ENV_PATH=1
+cd "$(dirname "$0")"
+uv sync --locked --quiet
+# Notebooks are the .py files with "# %%" cells; the rest are helper modules.
+uv run --locked --quiet jupytext --sync --quiet $(grep -l "^# %%" ./*.py)
+exec uv run --locked --quiet jupyter lab "$@"

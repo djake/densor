@@ -1,9 +1,0 @@
-duckdb
-pandas
-pyarrow
-plotly
-nbformat
-python-dotenv
-boto3
-jupyterlab
-jupytext
