@@ -46,8 +46,9 @@ df.groupby("name").agg(description=("description", "max"), rows=("ts", "size"), 
 # %% [markdown]
 # ## 1. Baseline: the raw data, both houses pooled
 #
-# Every sensor from both sites, Nov 13 to 30 (both sites were reporting then; sr was offline Dec 1 to 6). Each sensor is
-# put on a 5-minute grid by sample-and-hold, blank where it had not reported for more than `STALE`, and kept if it was
+# Every sensor from both sites, Nov 13 to 30. (sr's Pi lost its network from Dec 1 to 6, but it kept logging and
+# uploaded those days once it was back, so the window could be extended; its clock looks right, since sr's daily
+# temperature pattern for Dec 1 to 6 lines up with November's to within about 10 minutes.) Each sensor is put on a 5-minute grid by sample-and-hold, blank where it had not reported for more than `STALE`, and kept if it was
 # reporting for at least half the window. Sensors are referred to by an anonymous id (`s01`, ...) until the end of the
 # section; site, location and descriptions are left out of the analysis and used only to check interpretations.
 
