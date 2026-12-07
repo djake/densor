@@ -25,10 +25,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
+# Imported here, not where they are used, so that a missing package stops the notebook at once instead of
+# quietly falling back to something slower. Start Jupyter with notebooks/start to get them all.
+import boto3
 import duckdb
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
+from botocore.config import Config
 from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).with_name(".env"))  # notebooks/.env next to this file
@@ -125,8 +129,6 @@ class _S3:
     """The bucket (S3_BUCKET at S3_ENDPOINT), through boto3."""
 
     def __init__(self):
-        import boto3
-        from botocore.config import Config
         endpoint = os.environ.get("S3_ENDPOINT", "t3.storage.dev")
         self.bucket = os.environ.get("S3_BUCKET", "densor")
         self.client = boto3.client(
@@ -278,7 +280,10 @@ def sync_site(src, site, prefix, full_list=False, workers=16):
 
 
 def sync_bucket(rebuild=False):
-    """Update every site's local copy from the bucket, in parallel. On failure, carry on with what is on disk."""
+    """Update every site's local copy from the bucket, in parallel. On failure, carry on with what is on disk.
+
+    Returns the sites whose bucket could not be reached ("all" if none could).
+    """
     if rebuild and mirror_dir().exists():
         shutil.rmtree(mirror_dir())
     stamp = mirror_dir() / ".full-list"
@@ -295,6 +300,7 @@ def sync_bucket(rebuild=False):
             print(f"bucket not reached for {site} ({e}); using the local copy")
         if full and not errors:
             stamp.touch()
+    return set(errors)
 
 
 def _bucket_query(roots):
@@ -391,8 +397,7 @@ def load_readings(con, roots, live=True, ttl=None, refresh=False, offline=None, 
     with timed("load_readings total"):
         with open(cache_dir() / "lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)  # another notebook may be updating the local copy
-            if not offline:
-                sync_bucket(rebuild=rebuild)
+            unreached = set() if offline else sync_bucket(rebuild=rebuild)
             with timed("read") as t:
                 query = _bucket_query(roots)
                 con.execute(f"CREATE OR REPLACE TABLE readings AS {query}" if query else """
@@ -405,7 +410,11 @@ def load_readings(con, roots, live=True, ttl=None, refresh=False, offline=None, 
             newest = dict(con.execute("SELECT site, max(ts_utc) FROM readings GROUP BY site").fetchall())
 
             def pull(site, host):
-                after = newest.get(site) or "0000"
+                after = newest.get(site)
+                if after is None and (offline or unreached & {site, "all"}):
+                    # Without the bucket this would pull the Pi's whole history over SSH, which is slow.
+                    return None, f"live {site}: skipped (no readings from the bucket to continue from)"
+                after = after or "0000"  # a new site that has not uploaded anything yet
                 try:
                     extra = live_rows(site, host, after, ttl=ttl, refresh=refresh)
                     return extra, f"live {site}: {len(extra)} readings newer than {after}"

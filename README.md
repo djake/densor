@@ -22,15 +22,21 @@ All rights reserved. See `LICENSE`.
 
 The notebooks are `explore.py` (general plots), `system_health.py` (reporting gaps, battery, link quality, sensor spot checks) and `experiment_1_closet.py` (the closet testbed), all loading data through `densor_data.py`; `densor_closet.py` holds the closet helpers. `notebooks/explore.py` is the general one, stored as a plain Python file (jupytext "percent" format) so that running it never changes a tracked file. It keeps a local copy of every site's files under `~/.cache/densor` (only new files are downloaded, and past days are merged into one file each), reads it with DuckDB and plots it. If the bucket can't be reached it uses the copy as it is. Each Pi uploads under its own prefix (`S3_PREFIX` on the Pi); the notebook lists them as `site=prefix` pairs in `S3_SITES`.
 
+Install [uv](https://docs.astral.sh/uv/) once, and put a read-only Tigris key in `notebooks/.env`:
+
 ```
-cd notebooks
-cp densor-read.env.example .env      # then fill in a read-only Tigris key
-uv venv && uv pip install -r requirements.txt
-uv run jupytext --sync *.py    # creates the .ipynb files (gitignored), paired with each .py
-uv run jupyter lab explore.ipynb
+cp notebooks/densor-read.env.example notebooks/.env      # then fill in the key
 ```
 
-Edits made in JupyterLab are saved to both files; outputs only ever land in the ignored `.ipynb`. Edit `explore.py` and commit that.
+Then, every time:
+
+```
+notebooks/start                  # or: notebooks/start explore.ipynb
+```
+
+`start` makes `notebooks/.venv` match `notebooks/uv.lock` exactly, installing or removing packages as needed. It then creates or refreshes the gitignored `.ipynb` files from the `.py` notebooks and opens JupyterLab with that environment's kernel. Add or remove a package with `uv add NAME` or `uv remove NAME` in `notebooks/`; that updates `pyproject.toml` and `uv.lock` together. If a required package is missing anyway, the notebook stops at its first cell.
+
+Edits made in JupyterLab are saved to both the `.ipynb` and the `.py`. Outputs only ever land in the ignored `.ipynb`, so commit the `.py`.
 
 **Live tail (optional).** The bucket lags by up to an hour. To see the newest readings, set `DENSOR_LIVE` to `site=user@host` pairs (use the ZeroTier addresses). After loading the bucket, the notebook runs `sqlite3 -readonly` on each Pi over SSH for readings newer than the last uploaded one and appends them. If a Pi can't be reached it prints a message and carries on with the bucket data. SSH must work non-interactively from your account (with 1Password, that means its SSH agent is configured in `~/.ssh/config`), and the terminal that launches Jupyter needs the macOS Local Network permission.
 
