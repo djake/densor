@@ -1,11 +1,11 @@
 # %% [markdown]
 # # Densor: explore the readings
 #
-# Reads the hourly Parquet files and `devices.json` for every site straight from the Tigris bucket with DuckDB. Each site uploads under its own prefix (set in `S3_SITES`). Timestamps are stored in UTC and converted to local time here.
+# Reads the readings and `devices.json` for every site from a local copy of the Tigris bucket with DuckDB. Each site uploads under its own prefix (set in `S3_SITES`). Timestamps are stored in UTC and converted to local time here.
 #
 # Credentials come from `notebooks/.env` or the process environment. Use a read-only key.
 #
-# Loading lives in `notebooks/densor_data.py`, which other notebooks import too (`import densor_data as dd`). It times every step; `dd.report()` prints where the time went. The bucket's hourly files are kept as a local copy so only new hours are downloaded, and live readings from the Pis are cached on disk for 10 minutes (`DENSOR_LIVE_TTL`).
+# Loading lives in `notebooks/densor_data.py`, which other notebooks import too (`import densor_data as dd`). It times every step; `dd.report()` prints where the time went. The local copy is brought up to date on each load (only new files are downloaded; past days are one file each), and live readings from the Pis are cached on disk for 10 minutes (`DENSOR_LIVE_TTL`).
 
 # %%
 # Pick up edits to densor_data.py and densor_closet.py without restarting the kernel.
@@ -68,8 +68,8 @@ else:
 #
 # ## Your own queries
 #
-# `con` is a live DuckDB connection and `roots` maps each site to its location, so you can query the files directly, for example:
+# `con` is a DuckDB connection with a `readings` table (every site, uploaded and live rows, before the unnamed and ignored devices are dropped), so you can query it directly, for example:
 #
 # ```python
-# con.execute(f"SELECT date_trunc('hour', ts_utc::TIMESTAMP) h, ieee, avg(temperature) FROM read_parquet('{roots['ch']}/readings/*/*.parquet') GROUP BY ALL ORDER BY h").df()
+# con.execute("SELECT site, date_trunc('hour', ts_utc::TIMESTAMP) h, ieee, avg(temperature) FROM readings GROUP BY ALL ORDER BY h").df()
 # ```

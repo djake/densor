@@ -5,7 +5,7 @@ temperature and humidity sensors in a home, logged on a Raspberry Pi and
 uploaded to cloud storage for analysis.
 
 - `logger.py`: subscribes to Zigbee2MQTT over MQTT and writes readings to a local SQLite database.
-- `sync.py`: uploads each closed hour of readings to an S3-compatible bucket as Parquet.
+- `sync.py`: uploads each closed hour of readings to an S3-compatible bucket as Parquet, then merges each finished UTC day's hours into one daily file (`daily/date=YYYY-MM-DD.parquet`; the hourly files stay). A daily file records the hours it holds in its Parquet metadata, so readers take any hour uploaded later from its hourly file and never count a row twice.
 - `tools/backfill.py`: one-off load of earlier readings (from a Zigbee2MQTT-log CSV) into the local database.
 - `systemd/`: service and timer units that run both on the Pi.
 
@@ -20,7 +20,7 @@ All rights reserved. See `LICENSE`.
 
 ## Exploring the data
 
-The notebooks are `explore.py` (general plots), `system_health.py` (reporting gaps, battery, link quality, sensor spot checks) and `experiment_1_closet.py` (the closet testbed), all loading data through `densor_data.py`; `densor_closet.py` holds the closet helpers. `notebooks/explore.py` is the general one, stored as a plain Python file (jupytext "percent" format) so that running it never changes a tracked file. It reads the Parquet files for every site from the bucket with DuckDB and plots them. Each Pi uploads under its own prefix (`S3_PREFIX` on the Pi); the notebook lists them as `site=prefix` pairs in `S3_SITES`.
+The notebooks are `explore.py` (general plots), `system_health.py` (reporting gaps, battery, link quality, sensor spot checks) and `experiment_1_closet.py` (the closet testbed), all loading data through `densor_data.py`; `densor_closet.py` holds the closet helpers. `notebooks/explore.py` is the general one, stored as a plain Python file (jupytext "percent" format) so that running it never changes a tracked file. It keeps a local copy of every site's files under `~/.cache/densor` (only new files are downloaded, and past days are merged into one file each), reads it with DuckDB and plots it. If the bucket can't be reached it uses the copy as it is. Each Pi uploads under its own prefix (`S3_PREFIX` on the Pi); the notebook lists them as `site=prefix` pairs in `S3_SITES`.
 
 ```
 cd notebooks
