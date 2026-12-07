@@ -312,7 +312,7 @@ show_window("2026-11-22 22:05", 60, 180, title="Nov 22 evening: humidity surge (
 # sensors at each 5-minute step gives an unlabeled "something happened" signal.
 #
 # In ch this picks out a block of activity from about midday Sun Nov 22 to the morning of Wed Nov 25, which is also when
-# the indoor temperature was raised: the house was occupied. Outside that block there is a smaller bump most afternoons
+# the indoor temperature was raised: the house was occupied (confirmed by Jake, Dec 7). Outside that block there is a smaller bump most afternoons
 # with the outdoor, west-window and electrical-closet sensors, which looks like sun.
 
 # %%
