@@ -46,14 +46,18 @@ df.groupby("name").agg(description=("description", "max"), rows=("ts", "size"), 
 # %% [markdown]
 # ## 1. Baseline: the raw data, both houses pooled
 #
-# Every sensor from both sites, Nov 13 to 30. (sr's Pi lost its network from Dec 1 to 6, but it kept logging and
-# uploaded those days once it was back, so the window could be extended; its clock looks right, since sr's daily
-# temperature pattern for Dec 1 to 6 lines up with November's to within about 10 minutes.) Each sensor is put on a 5-minute grid by sample-and-hold, blank where it had not reported for more than `STALE`, and kept if it was
+# Every sensor from both sites, from Nov 13 to the last hour both sites have uploaded. (sr's Pi lost its network from
+# Dec 1 to 6, but it kept logging and uploaded those days once it was back; its clock looks right, since sr's daily
+# temperature pattern for Dec 1 to 6 lines up with November's to within about 10 minutes. The one real gap, about
+# 1.5 hours on the evening of Dec 6 while sr's Zigbee dongle was unplugged, is blanked by the staleness rule below.)
+# Each sensor is put on a 5-minute grid by sample-and-hold, blank where it had not reported for more than `STALE`, and kept if it was
 # reporting for at least half the window. Sensors are referred to by an anonymous id (`s01`, ...) until the end of the
 # section; site, location and descriptions are left out of the analysis and used only to check interpretations.
 
 # %%
-W0, W1 = pd.Timestamp("2026-11-13", tz="UTC"), pd.Timestamp("2026-11-30", tz="UTC")
+W0 = pd.Timestamp("2026-11-13", tz="UTC")
+W1 = everything.groupby("site")["ts"].max().min().floor("h")  # the last hour every site has reached
+print(f"window: {W0:%b %d} to {W1:%b %d %H:%M} UTC")
 idx5 = pd.date_range(W0, W1, freq="5min", inclusive="left")
 pool = everything[(everything["ts"] >= W0) & (everything["ts"] < W1)].dropna(subset=["temperature"])
 
@@ -163,9 +167,9 @@ g_all, labels_all = explore(euclid(stats[FEATURES]), stats.index)
 describe(g_all)
 
 # %% [markdown]
-# The clearest structure is a split into a large group and a group of two. The two have a mean temperature around 5 °C,
-# swings of about 7.5 °C a day and RH near 68 %, against 13 to 18 °C and 1 to 3 °C swings for the rest.
-# **Hypothesis: the two are outdoors.** (Checked at the end of the section.)
+# The clearest structure is a split into a large group and a single sensor. It has a mean temperature around 3 °C,
+# swings of about 8.5 °C a day and RH near 67 %, against 7 to 23 °C and 0.5 to 3 °C swings for the rest.
+# **Hypothesis: it is outdoors.** (Checked at the end of the section.)
 #
 # ### 1b. The large group on its own
 #
@@ -177,7 +181,7 @@ g_in, labels_in = explore(euclid(stats.loc[inner, FEATURES]), inner)
 describe(g_in, stats.loc[inner])
 
 # %% [markdown]
-# Two large clusters dominate, and what separates them is mostly absolute humidity (about 5.3 against 7.3 g/m³) and
+# Two large clusters dominate, and what separates them is mostly absolute humidity (about 5.2 against 7.3 g/m³) and
 # mean temperature (about 13 against 19 °C), with nearly the same relative humidity. Every sensor in one has less water
 # vapour in its air than every sensor in the other. Air mixes within a building far faster than between buildings, so
 # **hypothesis: the two large clusters are two separate buildings**, and the smaller ones are spots inside them with
@@ -200,11 +204,12 @@ g_raw, labels_raw = explore(1 - R_raw, inner)
 pd.crosstab(g_raw.rename("raw correlation cluster"), g_in.rename("statistics cluster"))
 
 # %% [markdown]
-# Raw correlation finds two groups too, but they are not the statistics' two: one statistics cluster stays whole and
-# the other is split, part of it joining the first. Correlation ignores level, and raw temperature everywhere is
-# dominated by the same slow weather and daily swings, so the raw shape mostly says "follows the weather" or "follows
-# something of its own". **Hypothesis: the split-off group is the part of one building most driven by its own heating;
-# its other members follow the weather more closely.**
+# The silhouette is nearly flat from k=2 to 9 (0.53 to 0.56), so there is no single natural number of groups; the
+# best is five. None of the five straddles the statistics' two large clusters: two draw only on one side (with its cold
+# and warm small clusters) and three only on the other. Correlation ignores level, and raw temperature everywhere
+# carries the same slow weather and daily swings, so what divides sensors here is which heat source they follow most.
+# **Hypothesis: one building has three parts that warm and cool on different schedules; the other is mostly one,
+# with a small group near its heat source.**
 #
 # ### Checking the interpretations
 #
@@ -224,11 +229,9 @@ for c, n in g_in.value_counts().items():
         print(f"  cluster {c}:", list(meta.loc[g_in[g_in == c].index, "description"]))
 print("\n1c, raw correlation clusters of the large group:")
 print(pd.crosstab(g_raw, meta.loc[inner, "site"]))
-mixed = [c for c in g_raw.unique() if meta.loc[g_raw[g_raw == c].index, "site"].nunique() > 1]
-for c in mixed:
-    minority = meta.loc[g_raw[g_raw == c].index, "site"].value_counts().idxmin()
-    print(f"  {minority} sensors in mixed cluster {c}:",
-          list(meta.loc[[i for i in g_raw[g_raw == c].index if meta.loc[i, "site"] == minority], "description"]))
+for c, n in g_raw.value_counts().items():
+    if n <= 10:
+        print(f"  cluster {c}:", list(meta.loc[g_raw[g_raw == c].index, "description"]))
 
 # %%
 # How well one statistic on its own sorts the large group into the two houses (best single threshold).
@@ -239,40 +242,47 @@ for col in ["mean_AH", "mean_T", "mean_RH"]:
     print(f"{col}: {acc:.0%} of indoor sensors on the right side of the best threshold")
 
 # %% [markdown]
-# - The group of two in 1a is the two outdoor sensors, one at each house.
-# - The two large clusters in 1b are the two houses, ch and sr, with no exceptions. The small clusters are a ch basement
-#   boiler room (warm and dry), the coldest ch closet floor, two sr office sensors that run warm and swing a lot (near
-#   heat or sun), and a cooler, more humid sr group (basement, kitchen plants, a north window).
-# - Mean absolute humidity alone puts every indoor sensor in the right house; mean temperature does not quite.
-# - In 1c, the raw correlation's mixed cluster holds all of ch plus eight sr sensors (basement, kitchen, bathroom,
-#   entry, one guest room spot); the split-off group is mostly sr's office and guest room.
+# - The single sensor in 1a is ch's outdoor sensor. sr's outdoor sensor reported for less than half the window (it
+#   was barely heard from Nov 27 to Dec 4), so it falls below the coverage cut and isn't in the baseline.
+# - The two large clusters in 1b are the two houses, ch and sr, with no exceptions. The small clusters are three warm ch
+#   spots (kitchen fridge, basement boiler room, primary bedroom corner), three cold ch closet and loft floors, two sr
+#   office sensors that run warm and swing a lot (near heat or sun), and a cooler, more humid sr group (basement,
+#   kitchen plants, a north window).
+# - Mean absolute humidity alone puts every indoor sensor in the right house; mean temperature does not quite (90 %).
+# - In 1c every raw-correlation cluster is from one house. The three sr groups are the office and guest room; the
+#   kitchen, bathroom and basement; and the living room, entry and the sensor on top of the minisplit. The small ch
+#   group is the basement ceiling, the boiler room and the primary bedroom corner, which has ch's largest heating swings
+#   (section 3).
+# - **This changed with the longer window.** Over Nov 13 to 30 only, raw correlation found two groups, one holding all
+#   of ch plus eight sr sensors (basement, kitchen, bathroom, entry, one guest room spot). With the extra week those
+#   sensors separate from ch. So raw correlation mixing the houses was a
+#   property of that window, not a stable finding; level (absolute humidity) is the robust separator.
 #
 # Is the humidity difference the climate (the houses are a couple of hundred miles apart, sr further north and
 # higher)? The outdoor sensors, compared only at times when both had reported recently:
 
 # %%
-outdoor_names = list(meta.loc[meta["outdoor"], "name"])
-if len(outdoor_names) == 2:
-    OT, OH = fresh_grid(pool, "temperature", idx5)[outdoor_names], fresh_grid(pool, "humidity", idx5)[outdoor_names]
-    ok = OT.notna().all(axis=1).to_numpy()
-    hour = idx5.tz_convert(LOCAL_TZ).hour
-    night = ok & ((hour >= 22) | (hour < 6))
-    print(f"both outdoor sensors reporting {ok.mean():.0%} of the window")
-    od = meta.set_index("name")["description"]
-    print(pd.DataFrame({od[n]: {"mean °C": OT[n][ok].mean(), "mean °C at night (22-06)": OT[n][night].mean(),
-                                "abs humidity g/m³": absolute_humidity(OT[n], OH[n])[ok].mean()}
-                        for n in outdoor_names}).round(2))
-    lagcorr = pd.Series({5 * k: OT[outdoor_names[0]].corr(OT[outdoor_names[1]].shift(k)) for k in range(-24, 25, 3)})
-    print(f"outdoor sensors' best correlation r={lagcorr.max():.2f} at {lagcorr.idxmax():+d} min lag")
+pool_desc = pool.groupby("name")["description"].max().fillna("")
+outdoor_names = list(pool_desc.index[pool_desc.str.lower().str.contains("outside")])
+OT, OH = fresh_grid(pool, "temperature", idx5)[outdoor_names], fresh_grid(pool, "humidity", idx5)[outdoor_names]
+print("share of the window each outdoor sensor was reporting:", OT.notna().mean().rename(pool_desc).round(2).to_dict())
+ok = OT.notna().all(axis=1).to_numpy()
+hour = idx5.tz_convert(LOCAL_TZ).hour
+night = ok & ((hour >= 22) | (hour < 6))
+print(f"both outdoor sensors reporting {ok.mean():.0%} of the window")
+print(pd.DataFrame({pool_desc[n]: {"mean °C": OT[n][ok].mean(), "mean °C at night (22-06)": OT[n][night].mean(),
+                                   "abs humidity g/m³": absolute_humidity(OT[n], OH[n])[ok].mean()}
+                    for n in outdoor_names}).round(2))
+lagcorr = pd.Series({5 * k: OT[outdoor_names[0]].corr(OT[outdoor_names[1]].shift(k)) for k in range(-24, 25, 3)})
+print(f"outdoor sensors' best correlation r={lagcorr.max():.2f} at {lagcorr.idxmax():+d} min lag")
 
 # %% [markdown]
-# At night the two outdoor sensors read within about half a degree of each other; by day the sr one reads several
-# degrees warmer, which looks like sun on it rather than air temperature. Outdoor absolute humidity differs by about
-# 1 g/m³, half the indoor gap. So the indoor differences between the houses come mostly from how each is run (heating
-# setpoint, occupancy and its moisture) rather than from climate. The sr outdoor sensor reported only about half the
-# time, so this comparison is weak. The outdoor sensors' best match is at a lag of about half an hour, which could be
-# weather moving between the sites or sun reaching the sensors at different times, so it doesn't test the sites'
-# clocks.
+# At night the sr outdoor sensor reads about 0.9 °C warmer than ch's, and more by day, which may be sun on it or its
+# spot by the house rather than the air. Outdoor absolute humidity differs by about 1.1 g/m³, half the indoor gap
+# (about 2.2 g/m³). So the indoor differences between the houses come mostly from how each is run (heating setpoint,
+# occupancy and its moisture) rather than from climate. The sr outdoor sensor reported only about half the time, so
+# this comparison is weak. The outdoor sensors' best match is at a lag of about half an hour, which could be weather
+# moving between the sites or sun reaching the sensors at different times, so it doesn't test the sites' clocks.
 #
 # **What the baseline can't see.** It sorts sensors by level and by broad co-movement: outdoors versus indoors, which
 # building, and a few unusual spots. It says nothing about how the spaces inside one building respond to the heating,
@@ -593,8 +603,8 @@ g_fast, labels_fast = explore(1 - R_fast, inner)
 describe(g_fast, stats.loc[inner])
 
 # %% [markdown]
-# Silhouette scores are lower than for the statistics (the fast signal is noisier), but the clusters are distinct.
-# Checking them against the metadata:
+# Silhouette scores are lower than for the statistics (the fast signal is noisier) and nearly flat from k=3 up, so
+# the coarse splits at k=2 and 3 are the ones to read. Checking them against the metadata:
 
 # %%
 print(pd.crosstab(g_fast, meta.loc[inner, "site"]))
@@ -615,11 +625,13 @@ px.imshow(R_fast[np.ix_(order, order)], x=labels_plot, y=labels_plot, zmin=0, zm
           title="Peak lagged correlation of fast temperature, both houses (ordered by site)").update_layout(height=900).show()
 
 # %% [markdown]
-# On the fast signal the first split is again the two houses, now with no sensor crossing over, because what is left
-# after removing the slow weather is each house's own heating. Within sr it then splits in two: the office and guest
-# room on one side, the kitchen, living room, bathroom and basement on the other. sr has both a radiator and a
-# minisplit, so a candidate interpretation is two heating systems serving different parts of the house; that is
-# untested.
+# On the fast signal the first split is again the two houses, because what is left after removing the slow weather is
+# each house's own heating. One sensor crosses over: sr's bathroom sensor on top of the medicine cabinet sits with ch,
+# and at the finest split it pairs with a ch pantry floor sensor. A likely reading is that neither follows its house's
+# heating closely, so its fast signal is mostly its own noise and matches nothing well; untested. (Over Nov 13 to
+# 30 no sensor crossed over.) Within sr the next split is the office and guest room against the kitchen, living room,
+# bathroom and basement, the same division raw correlation now finds. sr has both a radiator and a minisplit, so a
+# candidate interpretation is two heating systems serving different parts of the house; that is untested.
 
 # %% [markdown]
 # ## What this shows, and what it doesn't
@@ -632,10 +644,10 @@ px.imshow(R_fast[np.ix_(order, order)], x=labels_plot, y=labels_plot, zmin=0, zm
 #   short-term behaviour, and the curve keeps rising with every sensor added. Sensors in zones of their own stay
 #   unexplained, which is an argument for placing sensors where the existing ones aren't.
 # - **The raw baseline already finds real groups** without labels: outdoor versus indoor, then two buildings (by
-#   absolute humidity and temperature level), then unusual spots such as a boiler room. Raw correlation mixes the
-#   buildings because both follow the same weather; on the detrended signal the buildings separate completely and one
-#   splits further, possibly by heating system. The level differences between the houses look like how each is run
-#   more than its climate.
+#   absolute humidity and temperature level), then unusual spots such as a boiler room. Correlation also separates
+#   the buildings over Nov 13 to Dec 7, but not over Nov 13 to 30, when shared weather mixed them; level is the robust
+#   separator. Within sr, both raw and detrended correlation split the house the same way, possibly by heating system.
+#   The level differences between the houses look like how each is run more than its climate.
 # - **Events are visible**: closet openings, humidity surges and occupancy stand out as coincident deviations.
 #
 # Limits: report-on-change at 0.1 °C / ~0.2 % RH steps with up to ~16 min between reports means short, small
