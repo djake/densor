@@ -28,11 +28,12 @@ import plotly.express as px
 import plotly.graph_objects as go
 
 import densor_data as dd
+import densor_structure as ds  # the analysis functions, shared with the explorer app's Structure page
+from densor_structure import FEATURES, STALE, absolute_humidity, describe_clusters, euclid, peak_lagged_corr  # noqa: F401
 
 LOCAL_TZ = dd.LOCAL_TZ
 SITE = "ch"
 START = "2026-11-13"  # most ch sensors were placed by Nov 12
-STALE = pd.Timedelta("30min")  # sensors report at least every ~16 min, so a longer silence means the sensor is gone
 con, roots = dd.connect()
 
 # %%
@@ -62,33 +63,14 @@ idx5 = pd.date_range(W0, W1, freq="5min", inclusive="left")
 pool = everything[(everything["ts"] >= W0) & (everything["ts"] < W1)].dropna(subset=["temperature"])
 
 
-def fresh_grid(frame, col, index):
-    """Sensors as columns on `index`: the last report within STALE, else NaN."""
-    out = {}
-    for name, g in frame.dropna(subset=[col]).groupby("name"):
-        g = g.sort_values("ts")[["ts", col]]
-        out[name] = pd.merge_asof(pd.DataFrame({"t": index}), g, left_on="t", right_on="ts", direction="backward",
-                                  tolerance=STALE).set_index("t")[col]
-    return pd.DataFrame(out)
-
-
-def absolute_humidity(t, rh):
-    """Water vapour in g/m³ from °C and %RH (Magnus formula)."""
-    return 6.112 * np.exp(17.67 * t / (t + 243.5)) * rh * 2.1674 / (273.15 + t)
-
+fresh_grid = ds.fresh_grid
 
 BT, BH = fresh_grid(pool, "temperature", idx5), fresh_grid(pool, "humidity", idx5)
 coverage = BT.notna().mean()
 names = coverage.index[coverage >= 0.5]
 BT, BH = BT[names], BH.reindex(columns=names)
 anon = {n: f"s{i:02d}" for i, n in enumerate(np.random.default_rng(1).permutation(names), 1)}  # hide site in the id
-day = BT.index.tz_convert(LOCAL_TZ).date
-FEATURES = ["mean_T", "sd_T", "daily_range_T", "mean_RH", "mean_AH"]
-stats = pd.DataFrame({
-    "mean_T": BT.mean(), "sd_T": BT.std(),
-    "daily_range_T": (BT.groupby(day).max() - BT.groupby(day).min()).median(),  # typical swing within a day
-    "mean_RH": BH.mean(), "mean_AH": absolute_humidity(BT, BH).mean(),
-}).rename(index=anon).sort_index()
+stats = ds.sensor_stats(BT, BH, LOCAL_TZ).rename(index=anon).sort_index()
 stats.round(2)
 
 # %% [markdown]
@@ -98,66 +80,16 @@ stats.round(2)
 # peak correlation over lags of ±60 minutes.
 
 # %%
-def linkage_labels(D, max_k=10):
-    """Average-linkage clustering on a distance matrix: labels (1 = largest cluster) for every k from 2 to max_k."""
-    clusters, out = [[i] for i in range(len(D))], {}
-    while len(clusters) > 1:
-        _, a, b = min((D[np.ix_(p, q)].mean(), a, b) for a, p in enumerate(clusters)
-                      for b, q in enumerate(clusters) if a < b)
-        clusters[a] += clusters.pop(b)
-        if len(clusters) <= max_k:
-            g = np.zeros(len(D), dtype=int)
-            for k, members in enumerate(sorted(clusters, key=len, reverse=True), 1):
-                g[members] = k
-            out[len(clusters)] = g
-    return out
-
-
-def silhouette(D, g):
-    s = []
-    for i in range(len(D)):
-        own = g == g[i]
-        own[i] = False
-        if not own.any():
-            s.append(0.0)
-            continue
-        a = D[i, own].mean()
-        b = min(D[i, g == c].mean() for c in set(g) if c != g[i])
-        s.append((b - a) / max(a, b))
-    return float(np.mean(s))
-
-
 def explore(D, index, max_k=9):
     """Silhouette for each k, and the labels at the best k."""
-    labels = linkage_labels(D, max_k)
-    scores = pd.Series({k: silhouette(D, labels[k]) for k in range(2, max_k + 1)}, name="silhouette")
-    best = int(scores.idxmax())
-    print("silhouette by number of clusters:", scores.round(2).to_dict(), "-> k =", best)
-    return pd.Series(labels[best], index=index, name="cluster"), labels
-
-
-def euclid(X):
-    Z = ((X - X.mean()) / X.std()).to_numpy()
-    return np.sqrt(((Z[:, None] - Z[None]) ** 2).sum(-1))
-
-
-def peak_lagged_corr(S, max_lag=12):
-    """Peak correlation over lags of ±max_lag steps, for every pair of columns (gaps count as the mean)."""
-    Z = ((S - S.mean()) / S.std()).fillna(0).to_numpy()
-    n = Z.shape[1]
-    R = np.eye(n)
-    for i in range(n):
-        for j in range(i + 1, n):
-            R[i, j] = R[j, i] = max(
-                np.corrcoef(Z[max(0, -k):len(Z) - max(0, k), i], Z[max(0, k):len(Z) - max(0, -k), j])[0, 1]
-                for k in range(-max_lag, max_lag + 1))
-    return R
+    groups, labels, scores = ds.cluster(D, index, max_k)
+    print("silhouette by number of clusters:", scores.round(2).to_dict(), "-> k =", int(scores.idxmax()))
+    return groups, labels
 
 
 def describe(groups, X=stats):
     """Each cluster's size and mean statistics."""
-    return X.assign(cluster=groups).groupby("cluster")[FEATURES].mean().round(2).assign(
-        sensors=groups.value_counts().sort_index())
+    return describe_clusters(groups, X)
 
 # %% [markdown]
 # ### 1a. Per-sensor statistics, all sensors
@@ -300,31 +232,13 @@ print(f"outdoor sensors' best correlation r={lagcorr.max():.2f} at {lagcorr.idxm
 # smallest step (resolution). A transient smaller than one step, or shorter than a report, is invisible.
 
 # %%
-rows = []
-for name, g in df.dropna(subset=["temperature"]).groupby("name"):
-    g = g.sort_values("ts")
-    gap = g["ts"].diff().dt.total_seconds()
-    gap = gap[gap > 1]  # temperature and humidity can arrive as separate messages a fraction of a second apart
-    steps_t = g["temperature"].diff().abs()
-    steps_h = g["humidity"].dropna().diff().abs()
-    rows.append(dict(sensor=label[name], median_gap_min=gap.median() / 60, p90_gap_min=gap.quantile(.9) / 60,
-                     temp_step_median=steps_t[steps_t > 0].median(), rh_step_median=steps_h[steps_h > 0].median(),
-                     silent_over_1h=int((gap > 3600).sum())))
-pd.DataFrame(rows).round(2).sort_values("median_gap_min")
+ds.cadence(df, label)
 
 
 # %%
 def grid(col, freq="1min"):
     """One column per sensor on a regular UTC grid: sample-and-hold, masked where the sensor had gone silent."""
-    d = df.dropna(subset=[col])
-    wide = d.pivot_table(index="ts", columns="name", values=col, aggfunc="last")
-    idx = pd.date_range(wide.index.min().ceil(freq), wide.index.max().floor(freq), freq=freq)
-    held = wide.reindex(wide.index.union(idx)).ffill().reindex(idx)
-    stamps = pd.Series(wide.index, index=wide.index)
-    last_seen = pd.DataFrame({c: stamps.where(wide[c].notna()) for c in wide.columns})
-    last_seen = last_seen.reindex(last_seen.index.union(idx)).ffill().reindex(idx)
-    age = last_seen.rsub(pd.Series(idx, index=idx), axis=0)
-    return held.where(age <= STALE)
+    return ds.grid(df, col, freq)
 
 
 T = grid("temperature")
@@ -363,33 +277,14 @@ px.line(long, x="time", y="dT", facet_row="sensor", height=60 * len(indoor),
 REF = next(c for c in indoor if c.endswith("285999"))  # primary bedroom northwest corner
 
 
-def onsets(x, rise=0.3, within=10, gap="60min"):
-    d = x.diff(within)
-    found, last = [], None
-    for t in d.index[d >= rise]:
-        if last is None or t - last > pd.Timedelta(gap):
-            found.append(x[t - pd.Timedelta(f"{within + 5}min"):t].idxmin())  # start of the rise
-            last = t
-    return pd.DatetimeIndex(found)
-
+onsets = ds.onsets
 
 on = onsets(T[REF])
 interval = pd.Series(on).diff().dt.total_seconds().div(60)
 print(f"{len(on)} heating onsets; median interval {interval.median():.0f} min "
       f"(quartiles {interval.quantile(.25):.0f}-{interval.quantile(.75):.0f})")
 
-lags = np.arange(-30, 121)
-pos = T.index.get_indexer(on)
-pos = pos[(pos >= 30) & (pos + 120 < len(T))]
-eta = pd.DataFrame({c: np.nanmean([T[c].values[p + lags] - T[c].values[p] for p in pos], axis=0) for c in T.columns},
-                   index=lags)
-resp = pd.DataFrame({
-    "sensor": [label[c] for c in eta.columns],
-    "amplitude_C": eta.loc[0:].max().values,
-    "t_peak_min": eta.loc[0:].idxmax().values,
-    "t_half_min": [eta.loc[0:, c][eta.loc[0:, c] >= eta.loc[0:, c].max() / 2].index.min()
-                   if eta.loc[0:, c].max() > 0.05 else np.nan for c in eta.columns],
-}).sort_values("amplitude_C", ascending=False)
+eta, resp = ds.event_triggered(T, on, label)
 resp.round(2)
 
 # %%
@@ -406,39 +301,13 @@ px.imshow(eta.rename(columns=label)[order].T, aspect="auto", color_continuous_sc
 # minutes, and the lag where it occurs. Positive lag: the column sensor follows the row sensor.
 
 # %%
-X = T.resample("2min").mean()
-fast = (X - X.rolling(90, center=True, min_periods=60).mean()).dropna(how="all")
-Z = ((fast - fast.mean()) / fast.std()).fillna(0)
-A, cols, L = Z.values, list(Z.columns), 30  # 30 steps of 2 min
-C = np.full((len(cols), len(cols)), np.nan)
-LAG = np.zeros_like(C)
-for i in range(len(cols)):
-    for j in range(len(cols)):
-        best = (-1.0, 0)
-        for k in range(-L, L + 1):
-            a = A[max(0, -k):len(A) - max(0, k), i]
-            b = A[max(0, k):len(A) - max(0, -k), j]
-            r = float(np.corrcoef(a, b)[0, 1])
-            if r > best[0]:
-                best = (r, 2 * k)
-        C[i, j], LAG[i, j] = best
-C = pd.DataFrame(C, index=cols, columns=cols)
-LAG = pd.DataFrame(LAG, index=cols, columns=cols)
+C, LAG = ds.coupling(T)
+cols = list(C.columns)
 
 
 def zones(C, threshold=0.6):
     """Connected groups of sensors whose fast signals correlate above `threshold`."""
-    left, groups = set(C.index), []
-    while left:
-        todo, group = [left.pop()], set()
-        while todo:
-            n = todo.pop()
-            group.add(n)
-            new = {m for m in left if C.loc[n, m] >= threshold}
-            left -= new
-            todo += list(new)
-        groups.append(sorted(group, key=label.get))
-    return sorted(groups, key=len, reverse=True)
+    return ds.zones(C, label, threshold)
 
 
 groups = zones(C)
@@ -466,30 +335,7 @@ pd.DataFrame([{"sensor": label[a],
 
 
 # %%
-def ridge_r2(train_x, train_y, test_x, test_y, alpha=1.0):
-    mx, my = train_x.mean(0), train_y.mean()
-    xa, ya = train_x - mx, train_y - my
-    beta = np.linalg.solve(xa.T @ xa + alpha * np.eye(xa.shape[1]), xa.T @ ya)
-    pred = (test_x - mx) @ beta + my
-    return 1 - ((test_y - pred) ** 2).sum() / ((test_y - test_y.mean()) ** 2).sum()
-
-
-X5 = T.resample("5min").mean()
-signals = {"fast": (X5 - X5.rolling(36, center=True, min_periods=24).mean()), "raw": X5}
-rng = np.random.default_rng(0)
-ks = [1, 2, 3, 5, 8, 12, 16, len(cols) - 1]
-scores = []
-for kind, S in signals.items():
-    S = S.dropna()
-    train = S.index < S.index[len(S) // 2]
-    for target in cols:
-        others = [c for c in cols if c != target]
-        for k in ks:
-            for _ in range(10 if k < len(others) else 1):
-                pick = list(rng.choice(others, k, replace=False))
-                scores.append((kind, label[target], k, ridge_r2(S.loc[train, pick].values, S.loc[train, target].values,
-                                                                 S.loc[~train, pick].values, S.loc[~train, target].values)))
-scores = pd.DataFrame(scores, columns=["signal", "target", "k", "r2"])
+scores = ds.density_curve(T, cols, label)
 curve = scores.groupby(["signal", "k"])["r2"].median().reset_index()
 px.line(curve, x="k", y="r2", color="signal", markers=True, title="Median out-of-sample R² vs number of other sensors",
         labels={"k": "other sensors used", "r2": "median R²"}).update_yaxes(range=[-0.1, 1]).show()
@@ -510,14 +356,8 @@ scores[scores["signal"] == "fast"].groupby(["target", "k"])["r2"].median().unsta
 
 # %%
 closet = [c for c in T.columns if "bedroom closet" in label[c].lower()]
-d_t, d_h = T[closet].diff(10), H[closet].diff(10)
-moving = ((d_t >= 0.3) | (d_h >= 2)).sum(axis=1)
-hits = moving.index[moving >= 3]
-starts = hits[np.r_[True, (hits[1:] - hits[:-1]) > pd.Timedelta("60min")]] if len(hits) else hits
-pd.DataFrame([{"start": t.tz_convert(LOCAL_TZ).strftime("%a %b %d %H:%M"),
-               "sensors moving": int(moving[t:t + pd.Timedelta("20min")].max()),
-               "max rise °C": d_t[t:t + pd.Timedelta("20min")].max().max(),
-               "max rise %RH": d_h[t:t + pd.Timedelta("20min")].max().max()} for t in starts]).round(1)
+starts, moving, d_t, d_h = ds.coincident_rises(T, H, closet)
+ds.episodes_table(starts, moving, d_t, d_h, LOCAL_TZ)
 
 
 # %%
@@ -565,17 +405,7 @@ show_window("2026-11-22 22:05", 60, 180, title="Nov 22 evening: humidity surge (
 # with the outdoor, west-window and electrical-closet sensors, which looks like sun.
 
 # %%
-def residual_z(G):
-    X = G.resample("5min").mean()
-    F = (X - X.rolling(36, center=True, min_periods=24).mean()).dropna()
-    out = {}
-    for c in F.columns:
-        o = [x for x in F.columns if x != c]
-        xa, ya = F[o].values - F[o].values.mean(0), F[c].values - F[c].values.mean()
-        beta = np.linalg.solve(xa.T @ xa + np.eye(len(o)), xa.T @ ya)
-        r = ya - xa @ beta
-        out[c] = pd.Series(r / r.std(), index=F.index)
-    return pd.DataFrame(out)
+residual_z = ds.residual_z
 
 
 rz_t, rz_h = residual_z(T[indoor]), residual_z(H[indoor])
