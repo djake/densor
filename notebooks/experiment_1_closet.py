@@ -41,33 +41,11 @@ ABS_RANGE = None                                            # colour range for S
 AVG_HOURS = None                                            # e.g. 24: draw the trailing mean over this many hours instead of single readings
 SURFACE_TOL = 0.2                                           # a sensor is "on" a surface within this fraction of the closet's size (0.2 of 89 in is 18 in, so the top shelf, 16 in below the ceiling, counts as upper)
 
-# Positions: placements.csv where present, else this map of closet corners as fractions of the closet
-# (x: 0 west .. 1 east, y: 0 south .. 1 north, z: 0 floor .. 1 top), from the Zigbee2MQTT descriptions.
-SHELF_Z = 73 / 89  # top shelf height as a fraction of the closet's height (floor 0, ceiling 1): 73 in of 89 in
-CLOSET_MAP = {
-    "densor-ch-02p-25494000601274": (0, 1, 0),  # northwest corner floor
-    "densor-ch-02b-26300400159665": (1, 1, 0),  # northeast corner floor
-    "densor-ch-02b-26300400477224": (1, 0, 0),  # southeast floor
-    "densor-ch-02p-25494000023339": (0, 0, 0),  # southwest corner floor
-    "densor-ch-02b-26300400139758": (1, 0, SHELF_Z),  # southeast, top shelf
-    "densor-ch-02b-26300400567826": (0, 0, SHELF_Z),  # southwest corner, top shelf
-    "densor-ch-02b-26300400333849": (0, 1, 1),  # northwest corner ceiling (final position; see MOVES)
-    "densor-ch-02b-26300400102426": (1, 1, 1),  # northeast corner ceiling (final position; see MOVES)
-    "densor-ch-02b-26300400123638": (32 / 74, 0, 35 / 89),  # south wall, 32 in from the west wall and 35 in up
-}
-
-# Moves: (sensor, local time it was moved, (x, y, z) fractions as above). The latest move at or before a
-# given time wins, so the 3-D view follows a sensor as it is relocated. Example:
-#   MOVES = [("densor-ch-02b-26300400159665", "2026-11-10 15:00", (1, 1, 1))]
-MOVES = [
-    # Nov 10: the two ceiling-corner sensors start out on the floor beside the north floor sensors for a spot check.
-    # When they go up, add ("<sensor>", "<local time they were moved>", (x, 1, 1)) for each, which puts them back at the ceiling.
-    ("densor-ch-02b-26300400333849", "2026-11-10 13:40", (0, 1, 0)),
-    ("densor-ch-02b-26300400102426", "2026-11-10 13:40", (1, 1, 0)),
-    # Moved up to the ceiling corners around 13:57 (time approximate).
-    ("densor-ch-02b-26300400333849", "2026-11-10 13:57", (0, 1, 1)),
-    ("densor-ch-02b-26300400102426", "2026-11-10 13:57", (1, 1, 1)),
-]
+# Positions (CLOSET_MAP: closet corners as fractions of the closet) and moves (MOVES) live in densor_closet.py, so this
+# notebook and the explorer app's Closet page draw the same layout; edit them there. placements.csv, when present,
+# takes precedence over both.
+CLOSET_MAP = dc.CLOSET_MAP
+MOVES = dc.MOVES
 
 closet = dc.Closet(
     df, CLOSET_MAP, MOVES, tz=LOCAL_TZ, temp_unit=TEMP_UNIT, quantity=QUANTITY, show=SHOW, cal_window=CAL_WINDOW,
