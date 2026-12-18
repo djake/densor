@@ -1,0 +1,9 @@
+# Streamlit settings for notebooks/app.py (read from the folder `streamlit run` starts in).
+[server]
+address = "localhost"  # only this machine can open the app
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"  # no "Deploy" button

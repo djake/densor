@@ -1,0 +1,7 @@
+#!/bin/sh
+# Start the Densor explorer (app.py, a Streamlit app) in your browser. Like ./start, each run first brings
+# notebooks/.venv exactly in line with uv.lock. Extra arguments go to `streamlit run`, e.g. ./app --server.port 8502
+set -e
+cd "$(dirname "$0")"
+uv sync --locked --quiet
+exec uv run --locked --quiet streamlit run app.py "$@"
